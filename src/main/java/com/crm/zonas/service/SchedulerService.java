@@ -6,7 +6,9 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayInputStream;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class SchedulerService {
@@ -17,52 +19,75 @@ public class SchedulerService {
     private final GestionesExcelParserService gestionesParser;
     private final CotizacionesParserService cotizacionesParser;
 
-
     public SchedulerService(OneDriveService oneDriveService,
-                            GestionesExcelParserService gestionesParser, CotizacionesParserService cotizacionesParser) {
+                            GestionesExcelParserService gestionesParser,
+                            CotizacionesParserService cotizacionesParser) {
         this.oneDriveService = oneDriveService;
         this.gestionesParser = gestionesParser;
         this.cotizacionesParser = cotizacionesParser;
     }
 
     /**
-     * Se ejecuta cada día a las 8:00 AM hora Colombia (UTC-5).
-     * Cron: segundo minuto hora día mes día-semana
+     * Todos los días a las 8:00 AM de Colombia busca los reportes en OneDrive.
+     * Si en la carpeta hay archivos de varios días, procesa SOLO el más reciente
+     * de cada prefijo para no volver a aplicar snapshots antiguos.
      */
-
     @Scheduled(cron = "0 0 8 * * *", zone = "America/Bogota")
     public void procesarArchivosDelDia() {
         log.info("=== Scheduler iniciado: buscando archivos en OneDrive ===");
+
         try {
             String token = oneDriveService.obtenerToken();
-            List<OneDriveService.ArchivoOneDrive> archivos = oneDriveService.listarArchivosXlsx(token);
+            List<OneDriveService.ArchivoOneDrive> archivos =
+                    oneDriveService.listarArchivosXlsx(token);
 
             if (archivos.isEmpty()) {
                 log.info("No se encontraron archivos .xlsx en la carpeta de OneDrive.");
                 return;
             }
 
+            Map<String, OneDriveService.ArchivoOneDrive> ultimoPorTipo = new LinkedHashMap<>();
+
+            // OneDriveService ya devuelve la lista desde el más reciente.
             for (OneDriveService.ArchivoOneDrive archivo : archivos) {
+                String tipo = tipoArchivo(archivo.nombre());
+                if (tipo != null) {
+                    ultimoPorTipo.putIfAbsent(tipo, archivo);
+                }
+            }
+
+            for (OneDriveService.ArchivoOneDrive archivo : ultimoPorTipo.values()) {
                 procesarArchivo(token, archivo);
             }
 
-            log.info("=== Scheduler finalizado: {} archivo(s) procesado(s) ===", archivos.size());
+            log.info("=== Scheduler finalizado: {} snapshot(s) procesado(s) ===",
+                    ultimoPorTipo.size());
 
         } catch (Exception e) {
             log.error("Error en el scheduler: {}", e.getMessage(), e);
         }
     }
 
-    /** Permite lanzar el proceso manualmente desde el endpoint REST. */
     public void ejecutarManualmente() {
         procesarArchivosDelDia();
     }
 
-    // ─── Detección de prefijo y despacho al parser correcto ──────────────────
+    private String tipoArchivo(String nombreArchivo) {
+        String nombre = nombreArchivo == null
+                ? ""
+                : nombreArchivo.toLowerCase().trim();
 
-    private void procesarArchivo(String token, OneDriveService.ArchivoOneDrive archivo) {
+        if (nombre.startsWith("ges_")) return "ges";
+        if (nombre.startsWith("cot_")) return "cot";
+        if (nombre.startsWith("ped_")) return "ped";
+        return null;
+    }
+
+    private void procesarArchivo(String token,
+                                 OneDriveService.ArchivoOneDrive archivo) {
         String nombre = archivo.nombre().toLowerCase().trim();
-        log.info("Procesando: {}", archivo.nombre());
+        log.info("Procesando snapshot: {} (modificado: {})",
+                archivo.nombre(), archivo.ultimaModificacion());
 
         try {
             byte[] contenido = oneDriveService.descargarArchivo(token, archivo.id());
@@ -70,22 +95,20 @@ public class SchedulerService {
 
             if (nombre.startsWith("ges_")) {
                 gestionesParser.parsearYGuardar(stream, archivo.nombre());
-                log.info("  → GestionesParser OK");
-
-            } else if (nombre.startsWith("ped_")) {
-                // pedidosParser.parsearYGuardar(stream, archivo.nombre());
-                log.warn("  → PedidosParser pendiente, archivo ignorado: {}", archivo.nombre());
+                log.info("  -> GestionesParser OK");
 
             } else if (nombre.startsWith("cot_")) {
                 cotizacionesParser.parsearYGuardar(stream, archivo.nombre());
-                log.info("  → CotizacionesParser OK");
+                log.info("  -> CotizacionesParser OK");
 
-            } else {
-                log.warn("  → Prefijo desconocido en '{}', ignorado.", archivo.nombre());
+            } else if (nombre.startsWith("ped_")) {
+                log.warn("  -> PedidosParser pendiente, archivo ignorado: {}",
+                        archivo.nombre());
             }
 
         } catch (Exception e) {
-            log.error("  → Error procesando '{}': {}", archivo.nombre(), e.getMessage(), e);
+            log.error("  -> Error procesando '{}': {}",
+                    archivo.nombre(), e.getMessage(), e);
         }
     }
 }

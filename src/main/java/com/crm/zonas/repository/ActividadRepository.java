@@ -8,20 +8,18 @@ import java.time.OffsetDateTime;
 import java.util.List;
 
 public interface ActividadRepository extends JpaRepository<Actividad, Integer> {
-
-    boolean existsByFechaCreacionAndNombreAndPropietarioId(
-        OffsetDateTime fechaCreacion, String nombre, Integer propietarioId
-    );
-
     @Query("""
         SELECT a FROM Actividad a
-        JOIN FETCH a.propietario p
+        JOIN FETCH a.propietario
         LEFT JOIN FETCH a.estado
         LEFT JOIN FETCH a.tipo
         LEFT JOIN FETCH a.cliente
         LEFT JOIN FETCH a.lugar
-        WHERE (:propietarioId IS NULL OR p.id = :propietarioId)
-        ORDER BY a.fechaCreacion DESC
+        WHERE a.fechaCreacion >= :desde
+          AND a.fechaCreacion < :hasta
     """)
-    List<Actividad> findAllWithRelations(@Param("propietarioId") Integer propietarioId);
+    List<Actividad> findPeriodoWithRelations(
+            @Param("desde") OffsetDateTime desde,
+            @Param("hasta") OffsetDateTime hasta
+    );
 }

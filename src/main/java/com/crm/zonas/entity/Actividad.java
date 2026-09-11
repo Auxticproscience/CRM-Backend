@@ -6,11 +6,7 @@ import java.time.OffsetDateTime;
 
 @Entity
 @Table(
-    name = "actividades",
-    uniqueConstraints = @UniqueConstraint(
-        name = "uq_actividad",
-        columnNames = {"fecha_creacion", "nombre", "propietario_id"}
-    )
+    name = "actividades"
 )
 @Getter @Setter @NoArgsConstructor @AllArgsConstructor @Builder
 public class  Actividad {

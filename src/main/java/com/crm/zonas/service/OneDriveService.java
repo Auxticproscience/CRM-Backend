@@ -11,7 +11,9 @@ import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestTemplate;
 
+import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 
 /**
@@ -23,7 +25,6 @@ public class OneDriveService {
 
     private static final Logger log = LoggerFactory.getLogger(OneDriveService.class);
 
-    // Azure AD — obtenidos de la App Registration
     @Value("${azure.tenant-id}")
     private String tenantId;
 
@@ -33,32 +34,23 @@ public class OneDriveService {
     @Value("${azure.client-secret}")
     private String clientSecret;
 
-    // ID del usuario dueño de la carpeta (email o GUID del usuario en Azure AD
     @Value("${onedrive.user-id}")
     private String userId;
 
-    // Ruta de la carpeta dentro de OneDrive del usuario
-    // Ejemplo: "CRM/Archivos" si la carpeta está en OneDrive/CRM/Archivos
     @Value("${onedrive.folder-path}")
     private String folderPath;
 
     private final RestTemplate restTemplate = new RestTemplate();
     private final ObjectMapper mapper = new ObjectMapper();
 
-    // ─── Token ───────────────────────────────────────────────────────────────
-
-    /**
-     * Obtiene un access token usando Client Credentials Flow.
-     * El token dura 1 hora; se solicita uno nuevo en cada ejecución del scheduler.
-     */
     public String obtenerToken() throws Exception {
         String url = "https://login.microsoftonline.com/" + tenantId + "/oauth2/v2.0/token";
 
         MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
-        body.add("grant_type",    "client_credentials");
-        body.add("client_id",     clientId);
+        body.add("grant_type", "client_credentials");
+        body.add("client_id", clientId);
         body.add("client_secret", clientSecret);
-        body.add("scope",         "https://graph.microsoft.com/.default");
+        body.add("scope", "https://graph.microsoft.com/.default");
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
@@ -67,22 +59,28 @@ public class OneDriveService {
                 url, HttpMethod.POST, new HttpEntity<>(body, headers), String.class);
 
         JsonNode json = mapper.readTree(response.getBody());
-        String token = json.get("access_token").asText();
-        log.debug("Token de Microsoft Graph obtenido correctamente.");
-        return token;
+        JsonNode accessToken = json.get("access_token");
+        if (accessToken == null || accessToken.asText().isBlank()) {
+            throw new IllegalStateException("Microsoft Graph no devolvió access_token");
+        }
+
+        return accessToken.asText();
     }
 
-    // ─── Listar archivos xlsx en la carpeta ──────────────────────────────────
-
-    public record ArchivoOneDrive(String id, String nombre) {}
+    public record ArchivoOneDrive(
+            String id,
+            String nombre,
+            OffsetDateTime ultimaModificacion
+    ) {}
 
     /**
-     * Lista todos los archivos .xlsx dentro de la carpeta configurada.
-     * Usa la API: GET /users/{userId}/drive/root:/{folderPath}:/children
+     * Lista los .xlsx de la carpeta. Se conserva lastModifiedDateTime para que
+     * el scheduler procese únicamente el snapshot más reciente de cada tipo.
      */
     public List<ArchivoOneDrive> listarArchivosXlsx(String token) throws Exception {
         String url = "https://graph.microsoft.com/v1.0/users/"
-                + userId + "/drive/root:/" + folderPath + ":/children";
+                + userId + "/drive/root:/" + folderPath + ":/children"
+                + "?$select=id,name,lastModifiedDateTime,file";
 
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token);
@@ -90,36 +88,45 @@ public class OneDriveService {
         ResponseEntity<String> response = restTemplate.exchange(
                 url, HttpMethod.GET, new HttpEntity<>(headers), String.class);
 
-        JsonNode root  = mapper.readTree(response.getBody());
+        JsonNode root = mapper.readTree(response.getBody());
         JsonNode items = root.get("value");
 
         List<ArchivoOneDrive> archivos = new ArrayList<>();
         if (items != null && items.isArray()) {
             for (JsonNode item : items) {
-
-                String nombre = item.get("name").asText();
-
-                if (item.has("file") && nombre.toLowerCase().endsWith(".xlsx")) {
-
-                    archivos.add(new ArchivoOneDrive(
-                            item.get("id").asText(),
-                            nombre
-                    ));
-                } else {
-                    log.warn("Ignorado (no es xlsx o es carpeta): {}", nombre);
+                String nombre = item.path("name").asText("");
+                if (!item.has("file") || !nombre.toLowerCase().endsWith(".xlsx")) {
+                    continue;
                 }
+
+                OffsetDateTime modificacion = null;
+                String rawDate = item.path("lastModifiedDateTime").asText("");
+                if (!rawDate.isBlank()) {
+                    try {
+                        modificacion = OffsetDateTime.parse(rawDate);
+                    } catch (Exception e) {
+                        log.warn("No se pudo interpretar lastModifiedDateTime de {}: {}",
+                                nombre, rawDate);
+                    }
+                }
+
+                archivos.add(new ArchivoOneDrive(
+                        item.path("id").asText(),
+                        nombre,
+                        modificacion
+                ));
             }
         }
+
+        archivos.sort(Comparator.comparing(
+                ArchivoOneDrive::ultimaModificacion,
+                Comparator.nullsLast(Comparator.reverseOrder())
+        ));
+
         log.info("Archivos .xlsx encontrados en OneDrive: {}", archivos.size());
         return archivos;
     }
 
-    // ─── Descargar contenido del archivo ─────────────────────────────────────
-
-    /**
-     * Descarga el contenido binario de un archivo por su ID.
-     * Usa la API: GET /users/{userId}/drive/items/{itemId}/content
-     */
     public byte[] descargarArchivo(String token, String itemId) throws Exception {
         String url = "https://graph.microsoft.com/v1.0/users/" + userId
                 + "/drive/items/" + itemId + "/content";
@@ -130,6 +137,10 @@ public class OneDriveService {
         ResponseEntity<byte[]> response = restTemplate.exchange(
                 url, HttpMethod.GET, new HttpEntity<>(headers), byte[].class);
 
-        return response.getBody();
+        byte[] body = response.getBody();
+        if (body == null || body.length == 0) {
+            throw new IllegalStateException("El archivo descargado desde OneDrive está vacío");
+        }
+        return body;
     }
 }
