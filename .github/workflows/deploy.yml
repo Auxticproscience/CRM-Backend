@@ -1,0 +1,80 @@
+name: Backend production container
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: 1cc2b30e3948dfdf41839a10f95110b551d12cf5
+          path: previous
+      - name: Build previous schema baseline and production image
+        run: |
+          docker build -t crm-backend:previous previous
+          docker build --pull -t crm-backend:verify .
+      - name: Validate deployment against previous schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker network create crm-check
+          docker run -d --name crm-db --network crm-check -e POSTGRES_DB=crm -e POSTGRES_USER=crm -e POSTGRES_PASSWORD=ci-only postgres:17
+          for attempt in {1..60}; do
+            if docker exec crm-db pg_isready -U crm -d crm; then break; fi
+            sleep 1
+          done
+          docker exec crm-db pg_isready -U crm -d crm
+          config=(-e DB_URL=jdbc:postgresql://crm-db:5432/crm -e DB_USER=crm -e DB_PASS=ci-only -e URL_FRONT=https://frontend.invalid -e AZURE_CLIENT_ID=ci-disabled -e AZURE_CLIENT_SECRET=ci-disabled -e AZURE_TENANT_ID=ci-disabled -e ONEDRIVE_USER_ID=ci-disabled -e ONEDRIVE_FOLDER_PATH=ci-disabled -e CRM_SYNC_CRON=-)
+          docker run -d --name crm-previous --network crm-check "${config[@]}" -e SPRING_JPA_HIBERNATE_DDL_AUTO=create -p 127.0.0.1:18080:8080 crm-backend:previous
+          ready=false
+          for attempt in {1..90}; do
+            if curl -fsS http://127.0.0.1:18080/api/actividades > /dev/null; then ready=true; break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' crm-previous)" != true ]; then docker logs crm-previous; exit 1; fi
+            sleep 2
+          done
+          test "$ready" = true
+          docker stop crm-previous
+          docker exec -i crm-db psql -v ON_ERROR_STOP=1 -U crm -d crm <<'SQL'
+          INSERT INTO propietarios(id,nombre,activo,created_at) VALUES(1,'Asesor CI',true,now());
+          INSERT INTO actividades(id,fecha_creacion,nombre,propietario_id,created_at) VALUES(1,'2026-12-01T13:00:00Z','Gestion CI',1,now());
+          INSERT INTO cotizaciones(id,fecha_creacion,numero_cotizacion,propietario_id,creado_por_id,valor_total,created_at) VALUES(1,'2026-12-01T13:00:00Z','CI-1',1,1,123.45,now());
+          SQL
+          docker run -d --name crm --network crm-check --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m,mode=1777 --cap-drop ALL --security-opt no-new-privileges "${config[@]}" -e PORT=9090 -p 127.0.0.1:19090:9090 crm-backend:verify
+          ready=false
+          for attempt in {1..90}; do
+            if curl -fsS http://127.0.0.1:19090/actuator/health/readiness > /tmp/health.json; then ready=true; break; fi
+            if [ "$(docker inspect -f '{{.State.Running}}' crm)" != true ]; then docker logs crm; exit 1; fi
+            sleep 2
+          done
+          test "$ready" = true
+          jq -e '.status == "UP" and (has("components") | not)' /tmp/health.json
+          test "$(docker exec crm id -u)" = 10001
+          docker exec crm sh -c '! command -v javac && ! command -v mvn'
+          curl -fsS http://127.0.0.1:19090/api/actividades | jq -e 'length == 1 and .[0].nombre == "Gestion CI" and (.[0].fechaCreacion | type == "string")'
+          curl -fsS 'http://127.0.0.1:19090/api/cotizaciones?page=0&size=1' | jq -e '.content[0].numeroCotizacion == "CI-1" and .content[0].valorTotal == 123.45 and (.content[0].fechaCreacion | type == "string") and .totalElements == 1'
+          curl -fsS http://127.0.0.1:19090/api/cotizaciones/1 | jq -e '.propietario == "Asesor CI"'
+          curl -fsS http://127.0.0.1:19090/api/actividades/historial-cargas | jq -e 'length == 0'
+          curl -fsS http://127.0.0.1:19090/api/cotizaciones/historial-cargas | jq -e 'length == 0'
+          curl -fsS -D /tmp/cors -o /dev/null -H 'Origin: https://frontend.invalid' http://127.0.0.1:19090/api/actividades
+          grep -qi 'access-control-allow-origin: https://frontend.invalid' /tmp/cors
+          test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://blocked.invalid' http://127.0.0.1:19090/api/actividades)" = 403
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19090/actuator/env)" = 404
+          docker exec crm curl -fsS http://127.0.0.1:9090/actuator/health/readiness
+          docker stop crm-db
+          test "$(curl --max-time 40 -s -o /tmp/down.json -w '%{http_code}' http://127.0.0.1:19090/actuator/health/readiness)" = 503
+          curl -fsS http://127.0.0.1:19090/actuator/health/liveness | jq -e '.status == "UP"'
+          docker stop --time 35 crm
+          test "$(docker inspect -f '{{.State.ExitCode}}' crm)" != 137
+      - name: Deployment diagnostics
+        if: always()
+        run: |
+          docker logs crm || true
+          docker logs crm-previous || true
+          docker rm -f crm crm-previous crm-db || true
+          docker network rm crm-check || true

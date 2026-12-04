@@ -32,7 +32,7 @@ public class SchedulerService {
      * Si en la carpeta hay archivos de varios días, procesa SOLO el más reciente
      * de cada prefijo para no volver a aplicar snapshots antiguos.
      */
-    @Scheduled(cron = "0 0 8 * * *", zone = "America/Bogota")
+    @Scheduled(cron = "${crm.sync.cron}", zone = "America/Bogota")
     public void procesarArchivosDelDia() {
         log.info("=== Scheduler iniciado: buscando archivos en OneDrive ===");
 
