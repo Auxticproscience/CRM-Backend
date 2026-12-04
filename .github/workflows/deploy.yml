@@ -44,6 +44,9 @@ jobs:
           INSERT INTO propietarios(id,nombre,activo,created_at) VALUES(1,'Asesor CI',true,now());
           INSERT INTO actividades(id,fecha_creacion,nombre,propietario_id,created_at) VALUES(1,'2026-12-01T13:00:00Z','Gestion CI',1,now());
           INSERT INTO cotizaciones(id,fecha_creacion,numero_cotizacion,propietario_id,creado_por_id,valor_total,created_at) VALUES(1,'2026-12-01T13:00:00Z','CI-1',1,1,123.45,now());
+          SELECT setval(pg_get_serial_sequence('propietarios','id'),1);
+          SELECT setval(pg_get_serial_sequence('actividades','id'),1);
+          SELECT setval(pg_get_serial_sequence('cotizaciones','id'),1);
           SQL
           docker run -d --name crm --network crm-check --read-only --tmpfs /tmp:rw,noexec,nosuid,size=128m,mode=1777 --cap-drop ALL --security-opt no-new-privileges "${config[@]}" -e PORT=9090 -p 127.0.0.1:19090:9090 crm-backend:verify
           ready=false
@@ -66,6 +69,27 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Origin: https://blocked.invalid' http://127.0.0.1:19090/api/actividades)" = 403
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:19090/actuator/env)" = 404
           docker exec crm curl -fsS http://127.0.0.1:9090/actuator/health/readiness
+          python3 - <<'PYTHON'
+          from zipfile import ZipFile
+          from xml.sax.saxutils import escape
+          def workbook(path, values):
+              with ZipFile(path, 'w') as z:
+                  z.writestr('[Content_Types].xml', '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>')
+                  z.writestr('_rels/.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>')
+                  z.writestr('xl/workbook.xml', '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Reporte" sheetId="1" r:id="rId1"/></sheets></workbook>')
+                  z.writestr('xl/_rels/workbook.xml.rels', '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>')
+                  cells = ''.join(f'<c r="{chr(65+i)}2" t="inlineStr"><is><t>{escape(v)}</t></is></c>' for i,v in enumerate(values))
+                  z.writestr('xl/worksheets/sheet1.xml', f'<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"/><row r="2">{cells}</row></sheetData></worksheet>')
+          workbook('/tmp/ges_ci.xlsx', ['02/12/2026 13:00','Importada','Gestion Excel CI','Asesor CI','','','','',''])
+          workbook('/tmp/cot_ci.xlsx', ['02/12/2026 13:00','','CI-EXCEL','Asesor CI','Asesor CI','456.78'] + ['']*16)
+          PYTHON
+          for file in ges_ci cot_ci; do
+            curl -fsS -F "file=@/tmp/$file.xlsx" http://127.0.0.1:19090/api/excel/cargar | jq -e '.registrosCargados == 1 and .registrosOmitidos == 0'
+          done
+          curl -fsS http://127.0.0.1:19090/api/actividades | jq -e 'length == 2 and any(.[]; .nombre == "Gestion Excel CI")'
+          curl -fsS http://127.0.0.1:19090/api/cotizaciones | jq -e '.totalElements == 2 and any(.content[]; .numeroCotizacion == "CI-EXCEL" and .valorTotal == 456.78)'
+          curl -fsS -F 'file=@/tmp/cot_ci.xlsx' http://127.0.0.1:19090/api/excel/cargar > /dev/null
+          curl -fsS http://127.0.0.1:19090/api/cotizaciones | jq -e '.totalElements == 2'
           docker stop crm-db
           test "$(curl --max-time 40 -s -o /tmp/down.json -w '%{http_code}' http://127.0.0.1:19090/actuator/health/readiness)" = 503
           curl -fsS http://127.0.0.1:19090/actuator/health/liveness | jq -e '.status == "UP"'
