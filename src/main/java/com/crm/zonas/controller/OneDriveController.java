@@ -11,7 +11,7 @@ import java.util.Map;
 
 /**
  * Endpoint para disparar el scheduler manualmente.
- * Útil para pruebas sin esperar las 6am.
+ * Permite ejecutar una sincronización operativa fuera del horario programado.
  *
  * POST /api/onedrive/ejecutar
  */
