@@ -2,6 +2,8 @@
 
 API de actividades y cotizaciones, importación Excel y sincronización con Microsoft Graph. Gradle con Kotlin DSL, Java 25 LTS, Spring Boot 4.2.0 y Apache POI 6.0.0.
 
+**[Guía de relevo del backend](docs/relevo.md)** · Operación diaria, columnas de Excel, actualización del histórico, API, diagnóstico y recuperación.
+
 ## Docker / Render
 
 Usar el Dockerfile en la raíz del repositorio. Gradle 9.9.3 compila en una etapa separada; la imagen final contiene el JRE y la aplicación, con usuario 10001 sin privilegios. La versión de Gradle está fijada en la imagen de compilación; no requiere instalar Gradle en el servidor. No requiere archivos locales, volúmenes persistentes ni credenciales durante el build.
