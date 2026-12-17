@@ -10,6 +10,18 @@ El backend importa dos reportes de Siesa CRM desde OneDrive, actualiza PostgreSQ
 
 **No usar una exportación parcial de gestiones para corregir una sola fila.** Si el archivo contiene gestiones de los días 2 y 10, el backend también revisa los días intermedios. Una gestión del día 5 que falte en el Excel puede eliminarse de PostgreSQL. Esto también aplica a la carga manual por API.
 
+## Infraestructura de producción
+
+El frontend Angular se publica en **Vercel** y consulta la API del backend alojado en **Render**. El backend ejecuta la importación diaria y guarda los datos en **Neon** (PostgreSQL).
+
+En Render, revisar `DB_URL`, `DB_USER` y `DB_PASS` para la conexión con Neon y `URL_FRONT` para el origen permitido de Vercel. Mantener las credenciales fuera de GitHub.
+
+## Cierre mensual
+
+**Procedimiento actual.** El equipo únicamente comprueba que las gestiones y cotizaciones del mes hayan quedado guardadas.
+
+**Recomendación para el relevo.** Los movimientos registrados en Siesa después de la última exportación del mes pueden quedar fuera cuando se reemplazan los archivos por los del mes siguiente. Si falta información, comparar la hora de exportación con los últimos movimientos de Siesa y revisar las notas de ambas cargas antes de decidir si se requiere un reproceso. Evitar cargas parciales de gestiones.
+
 ## Qué ocurre a las 8:00 a. m.
 
 - [SchedulerService](../src/main/java/com/crm/zonas/service/SchedulerService.java) usa la zona `America/Bogota`. [application.properties](../src/main/resources/application.properties) define el valor predeterminado de `CRM_SYNC_CRON` como `0 0 8 * * *`. El valor `-` pausa el disparo automático. Mantener una instancia con el programador activo para evitar ejecuciones simultáneas.
@@ -93,4 +105,4 @@ En otra terminal, consultar `http://127.0.0.1:8080/actuator/health/readiness` pa
 3. Con tres días consecutivos de prueba, quitar el día intermedio de ambos archivos. Verificar que se elimina la gestión ausente y permanece la cotización.
 4. En una carpeta de pruebas de OneDrive, ejecutar la sincronización manual y confirmar los nombres seleccionados, ambos historiales y los resultados de consulta.
 
-Queda por confirmar con el equipo quién autoriza los reprocesos, dónde consultar los registros del entorno productivo y cómo se gestiona el cierre del mes anterior.
+Queda por confirmar con el equipo quién autoriza los reprocesos, dónde consultar los registros del entorno productivo.
